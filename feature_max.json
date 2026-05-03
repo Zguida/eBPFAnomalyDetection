@@ -1,0 +1,14 @@
+{
+  "read_freq": 250.0,
+  "write_freq": 250.0,
+  "open_freq": 313.0,
+  "exec_freq": 50.0,
+  "getdents_freq": 250.0,
+  "socket_freq": 50.0,
+  "connect_freq": 50.0,
+  "mmap_freq": 250.0,
+  "mprotect_freq": 100.0,
+  "write_read_ratio": 157.0,
+  "iat_mean_us": 1000000.0,
+  "iat_variance": 1000000000.0
+}
