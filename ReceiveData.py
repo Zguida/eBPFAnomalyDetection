@@ -59,6 +59,14 @@ except Exception:
     vae_threshold = 0.5
     print(f'Using fallback VAE threshold: {vae_threshold:.6f}')
 
+try:
+    with open('ae_threshold.txt', 'r') as f:
+        ae_threshold = float(f.read().strip())
+    print(f'Loaded AE threshold: {ae_threshold:.6f}')
+except Exception:
+    ae_threshold = 0.005
+    print(f'Using fallback AE threshold: {ae_threshold:.6f}')
+
 
 def make_feature_row(event):
     w_r_ratio = event['write_count'] / (event['read_count'] + 1.0)
@@ -128,29 +136,42 @@ def has_strong_worm_signal(event):
 
 def should_alert(event, kernel_error, vae_loss, now):
     state = pid_state[event['pid']]
-    suspicious = vae_loss > vae_threshold
+    
+    vae_suspicious = vae_loss > vae_threshold
+    ae_suspicious = kernel_error > ae_threshold
+    
+    suspicious = vae_suspicious or ae_suspicious
     if suspicious:
         state['streak'] += 1
     else:
         state['streak'] = 0
-        return False, 'below threshold'
+        return False, 'below threshold', 'None'
 
     strong_signal = has_strong_worm_signal(event)
-    high_confidence = vae_loss >= (vae_threshold * 2.0) or kernel_error >= 0.5
+    high_confidence = vae_loss >= (vae_threshold * 2.0) or kernel_error >= (ae_threshold * 2.0)
     confirmed = state['streak'] >= CONFIRMATION_WINDOWS
 
     if not (strong_signal or high_confidence or confirmed):
-        return False, f"waiting for confirmation ({state['streak']}/{CONFIRMATION_WINDOWS})"
+        return False, f"waiting for confirmation ({state['streak']}/{CONFIRMATION_WINDOWS})", 'None'
 
     if now - state['last_alert'] < ALERT_COOLDOWN_SECONDS:
-        return False, 'cooldown'
+        return False, 'cooldown', 'None'
 
     state['last_alert'] = now
+    
+    detecting_model = []
+    if ae_suspicious:
+        detecting_model.append("AE")
+    if vae_suspicious:
+        detecting_model.append("VAE")
+        
+    detection_source = " + ".join(detecting_model) if detecting_model else "Rules"
+
     if strong_signal:
-        return True, 'strong syscall signal'
+        return True, 'strong syscall signal', detection_source
     if high_confidence:
-        return True, 'high reconstruction loss'
-    return True, 'repeated suspicious windows'
+        return True, 'high reconstruction loss', detection_source
+    return True, 'repeated suspicious windows', detection_source
 
 
 def inference_worker():
@@ -170,12 +191,12 @@ def inference_worker():
                 vae_loss = reconstruction_losses(vae_model, tensor_data).item()
 
             now = time.time()
-            alert, reason = should_alert(event, kernel_error, vae_loss, now)
+            alert, reason, source = should_alert(event, kernel_error, vae_loss, now)
 
             if DEBUG_EVENTS and not alert:
                 print(
                     f"[{time.strftime('%H:%M:%S')}] AE-gated PID={event['pid']} "
-                    f"({event['comm']}) AE={kernel_error:.6f} "
+                    f"({event['comm']}) AE={kernel_error:.6f}/{ae_threshold:.6f} "
                     f"VAE={vae_loss:.6f}/{vae_threshold:.6f} {reason}; "
                     f"{event_feature_summary(event)}"
                 )
@@ -183,9 +204,10 @@ def inference_worker():
             if alert:
                 process_name = get_process_name(event['pid'], event['comm'])
                 print(f"[{time.strftime('%H:%M:%S')}] 🚨 CUSP EVENT DETECTED")
+                print(f"  Detection Source: {source}")
                 print(f"  PID: {event['pid']} ({process_name})")
-                print(f"  Kernel AE loss: {kernel_error:.6f}")
-                print(f"  VAE verdict: Malicious/Suspicious ({vae_loss:.6f} > {vae_threshold:.6f})")
+                print(f"  Kernel AE verdict: {kernel_error:.6f} (Threshold: {ae_threshold:.6f})")
+                print(f"  VAE verdict: {vae_loss:.6f} (Threshold: {vae_threshold:.6f})")
                 print(f"  Reason: {reason}")
                 print(f"  Features: {event_feature_summary(event)}")
                 print('-' * 50)
